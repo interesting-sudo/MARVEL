@@ -1,0 +1,26 @@
+{
+  "config": {
+    "mode": "full",
+    "episodes": 8,
+    "start": 0,
+    "workers": 8,
+    "n_agents": 16,
+    "fov": 120.0,
+    "sensor_range": 10.0,
+    "seed": 20261127,
+    "output": "results/overlap_coord/n16/s8_full127.jsonl"
+  },
+  "episodes": 8,
+  "travel_dist_mean": 376.63432354038025,
+  "travel_dist_std": 81.48468662058512,
+  "success_rate": 1.0,
+  "explored_rate_mean": 0.9928975139929986,
+  "dist_to_0_90_mean": 300.9948298208666,
+  "dist_to_0_90_std": 79.69830437848282,
+  "overlap_ratio_mean": 0.192502994109749,
+  "overlap_ratio_std": 0.168172237200052,
+  "episode_overlap_mean": 0.19028547258899572,
+  "wall_time_mean": 268.15848553180695,
+  "changed_actions_per_step": 6.969026548672566,
+  "triggered_agents_per_step": 15.0
+}

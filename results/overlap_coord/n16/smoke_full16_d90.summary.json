@@ -1,0 +1,26 @@
+{
+  "config": {
+    "mode": "full",
+    "episodes": 2,
+    "start": 0,
+    "workers": 2,
+    "n_agents": 16,
+    "fov": 120.0,
+    "sensor_range": 10.0,
+    "seed": 20261127,
+    "output": "results/overlap_coord/n16/smoke_full16_d90.jsonl"
+  },
+  "episodes": 2,
+  "travel_dist_mean": 194.65509366405655,
+  "travel_dist_std": 19.620958781868794,
+  "success_rate": 1.0,
+  "explored_rate_mean": 0.9917955218836263,
+  "dist_to_0_90_mean": 160.5946247428791,
+  "dist_to_0_90_std": 7.982694962547285,
+  "overlap_ratio_mean": 0.47572775396319233,
+  "overlap_ratio_std": 0.16289464051686733,
+  "episode_overlap_mean": 0.47097147462418554,
+  "wall_time_mean": 47.310999155044556,
+  "changed_actions_per_step": 1.16,
+  "triggered_agents_per_step": 9.92
+}
