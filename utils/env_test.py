@@ -48,13 +48,24 @@ class Env:
         self.fov = fov
         self.done = False
 
-        self.robot_belief = sensor_work_heading(initial_cell, self.sensor_range / self.cell_size, self.robot_belief,
+        init_scale = float(os.environ.get("MARVEL_INIT_SENSOR_SCALE", "1.0"))
+        init_range = self.sensor_range * init_scale
+        self.robot_belief = sensor_work_heading(initial_cell, init_range / self.cell_size, self.robot_belief,
                                         self.ground_truth, 0, 360)
         self.belief_info = MapInfo(self.robot_belief, self.belief_origin_x, self.belief_origin_y, self.cell_size)
 
         free, _ = get_updating_node_coords(np.array([0.0, 0.0]), self.belief_info)
-        choice = np.random.choice(free.shape[0], n_agents, replace=False)
-        starts = free[choice]
+        pool_min = int(float(os.environ.get("MARVEL_START_POOL_MIN", "0")))
+        if pool_min > free.shape[0]:
+            gt_info = MapInfo(self.ground_truth, self.belief_origin_x, self.belief_origin_y, self.cell_size)
+            free_all, _ = get_updating_node_coords(np.array([0.0, 0.0]), gt_info, check_connectivity=True)
+            dist = np.linalg.norm(free_all - np.array([0.0, 0.0]), axis=1)
+            pool = free_all[np.argsort(dist)[:max(pool_min, n_agents)]]
+            choice = np.random.choice(pool.shape[0], n_agents, replace=False)
+            starts = pool[choice]
+        else:
+            choice = np.random.choice(free.shape[0], n_agents, replace=False)
+            starts = free[choice]
         self.robot_locations = np.array(starts)
 
         robot_cells = get_cell_position_from_coords(self.robot_locations, self.belief_info).reshape(-1, 2)
@@ -76,7 +87,7 @@ class Env:
             self.frame_files = []
 
     def import_ground_truth(self, map_index):
-        map_dir = f'maps_test'
+        map_dir = os.environ.get('MARVEL_MAP_DIR', 'maps_test')
         map_list = os.listdir(map_dir)
         name = map_list[map_index]
         ground_truth = (io.imread(map_dir + '/' + name, 1)).astype(int)
