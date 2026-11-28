@@ -1,23 +1,15 @@
 """
-Configuration parameters for marvel testing.
-
-This file defines various parameters for:
-- Model loading and testing configuration
-- Simulation parameters
-- Heading and navigation settings
-- Map representation and resolution
-- Sensor and utility thresholds
-- Network and graph parameters
-- GPU usage configuration
-
+Configuration parameters for MARVEL Route A testing.
 """
-TEST_SET = 'maps_test'
-LOAD_FOLDER_NAME = 'MARVEL'
-load_path = f'load_model/{LOAD_FOLDER_NAME}'
-gifs_path = f'results/gifs/{LOAD_FOLDER_NAME}'
-LOAD_MODEL = True  
+import os
+
+TEST_SET = "maps_test"
+LOAD_FOLDER_NAME = os.environ.get("MARVEL_TEST_FOLDER", "route_a")
+load_path = os.environ.get("MARVEL_TEST_LOAD_PATH", f"model/{LOAD_FOLDER_NAME}")
+gifs_path = f"results/gifs/{LOAD_FOLDER_NAME}"
+LOAD_MODEL = True
 SAVE_IMG_GAP = 50
-SAVE_GIFS = True
+SAVE_GIFS = False
 GREEDY = True
 NUM_RUN = 1
 NUM_TEST = 100
@@ -27,7 +19,7 @@ USE_CONTINUOUS_SIM = True
 NUM_SIM_STEPS = 6
 MAX_EPISODE_STEP = 128
 VELOCITY = 1
-YAW_RATE = 35 # in degrees
+YAW_RATE = 35  # in degrees
 
 # Heading parameters
 NUM_ANGLES_BIN = 36
@@ -50,17 +42,19 @@ MIN_UTILITY = 1
 UPDATING_MAP_SIZE = 15 * NODE_RESOLUTION
 
 # Testing parameters
-NUM_META_AGENT = 10
+NUM_META_AGENT = int(os.environ.get("MARVEL_TEST_META_AGENT", 20))
 INITIAL_EXPLORED_RATE = 0.90
 
 # Network parameters
-NODE_INPUT_DIM = 6
+BASE_NODE_INPUT_DIM = 6
+INTENT_INPUT_DIM = 4
+NODE_INPUT_DIM = BASE_NODE_INPUT_DIM + INTENT_INPUT_DIM
 EMBEDDING_DIM = 128
 
 # Graph parameters
 NUM_NODE_NEIGHBORS = 5
-K_SIZE = NUM_NODE_NEIGHBORS**2   # the number of neighboring nodes
+K_SIZE = NUM_NODE_NEIGHBORS ** 2
 
 # GPU usage
-USE_GPU = False  
+USE_GPU = False
 NUM_GPU = 0

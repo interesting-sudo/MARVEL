@@ -1,3 +1,4 @@
+import heapq
 """
 Manages ground truth nodes for exploration and mapping in a robotic environment.
 
@@ -31,7 +32,7 @@ import matplotlib.pyplot as plt
 
 
 class GroundTruthNodeManager:
-    def __init__(self, node_manager, ground_truth_map_info, sensor_range, device='cpu', plot=False):
+    def __init__(self, node_manager, ground_truth_map_info, sensor_range, fov=FOV, device='cpu', plot=False):
         self.nodes_dict = quads.QuadTree((0, 0), 1000, 1000)
         self.node_manager = node_manager
         self.ground_truth_map_info = ground_truth_map_info
@@ -41,6 +42,7 @@ class GroundTruthNodeManager:
         self.highest_utility_angles = None
         self.frontier_distribution = None
         self.sensor_range = sensor_range
+        self.fov = fov
         self.device = device
         self.plot = plot
         self.num_angles_bin = NUM_ANGLES_BIN
@@ -52,13 +54,15 @@ class GroundTruthNodeManager:
         exist = self.nodes_dict.find(key)
         return exist
 
-    def get_ground_truth_observation(self, robot_location, robot_locations):
+    def get_ground_truth_observation(self, robot_location, robot_locations, teammate_intents=None, belief_map_info=None):
         self.update_graph()
 
         all_node_coords = []
         # Ensure node order is the same as node manager
+        n_belief_nodes = 0
         for node in self.node_manager.nodes_dict.__iter__():
             all_node_coords.append(node.data.coords)
+            n_belief_nodes += 1
         for node in self.nodes_dict.__iter__():
             if node.data.explored == 0:
                 all_node_coords.append(node.data.coords)
@@ -72,6 +76,7 @@ class GroundTruthNodeManager:
         n_nodes = all_node_coords.shape[0]
         adjacent_matrix = np.ones((n_nodes, n_nodes)).astype(int)
         node_coords_to_check = all_node_coords[:, 0] + all_node_coords[:, 1] * 1j
+        coord_to_idx = {complex(c): idx for idx, c in enumerate(node_coords_to_check)}
         for i, coords in enumerate(all_node_coords):
             node = self.nodes_dict.find((coords[0], coords[1])).data
             utility.append(node.utility)
@@ -80,8 +85,7 @@ class GroundTruthNodeManager:
             frontiers_distribution.append(node.frontiers_distribution)
             heading_visited.append(node.heading_visited)
             for neighbor in node.neighbor_list:
-                index = np.argwhere(node_coords_to_check == neighbor[0] + neighbor[1] * 1j)
-                index = index[0][0]
+                index = coord_to_idx[neighbor[0] + neighbor[1] * 1j]
                 adjacent_matrix[i, index] = 0
 
         utility = np.array(utility)
@@ -90,14 +94,12 @@ class GroundTruthNodeManager:
         frontiers_distribution = np.array(frontiers_distribution)
         heading_visited = np.array(heading_visited)
 
-        current_index = np.argwhere(node_coords_to_check == robot_location[0] + robot_location[1] * 1j)[0][0]
-        
+        current_index = coord_to_idx[robot_location[0] + robot_location[1] * 1j]
 
         neighbor_indices = []
         current_node_in_belief = self.node_manager.nodes_dict.find(robot_location.tolist()).data
         for neighbor in current_node_in_belief.neighbor_list:
-            index = np.argwhere(node_coords_to_check == neighbor[0] + neighbor[1] * 1j)[0][0]
-            neighbor_indices.append(index)
+            neighbor_indices.append(coord_to_idx[neighbor[0] + neighbor[1] * 1j])
         neighbor_indices = np.sort(np.array(neighbor_indices))
 
         self.ground_truth_node_coords = all_node_coords
@@ -159,6 +161,27 @@ class GroundTruthNodeManager:
         node_frontiers_distribution = node_frontiers_distribution / ((2 * self.sensor_range * 3.14 // FRONTIER_CELL_SIZE) / self.num_angles_bin)
         node_highest_utility_angles = node_highest_utility_angles / 360
         node_inputs = np.concatenate((node_coords, node_utility, node_guidepost, node_occupancy, node_highest_utility_angles, node_explored_sign), axis=1)
+        if NODE_INPUT_DIM > BASE_NODE_INPUT_DIM:
+            if teammate_intents:
+                obs_frontiers_list = [
+                    self.node_manager.nodes_dict.find((c[0], c[1])).data.observable_frontiers
+                    if (idx < n_belief_nodes and utility[idx] > 0) else None
+                    for idx, c in enumerate(all_node_coords)
+                ]
+            else:
+                obs_frontiers_list = None
+            intent_features = compute_teammate_intent_features(
+                all_node_coords,
+                node_utility,
+                obs_frontiers_list,
+                belief_map_info if belief_map_info is not None else self.ground_truth_map_info,
+                teammate_intents,
+                self.sensor_range,
+                self.fov,
+                gt_map_info=self.ground_truth_map_info,
+                n_belief_nodes=n_belief_nodes,
+            )
+            node_inputs = np.concatenate((node_inputs, intent_features), axis=1)
         node_inputs = torch.FloatTensor(node_inputs).unsqueeze(0).to(self.device)
 
         assert node_coords.shape[0] < NODE_PADDING_SIZE, print(node_coords.shape[0], NODE_PADDING_SIZE)
@@ -199,46 +222,38 @@ class GroundTruthNodeManager:
         return [node_inputs, node_padding_mask, edge_mask, current_index, current_edge, edge_padding_mask, node_frontiers_distribution, node_heading_visited]
     
     def Dijkstra(self, start):
-        q = set()
         dist_dict = {}
         prev_dict = {}
+        node_cache = {}
 
         for node in self.nodes_dict.__iter__():
             coords = node.data.coords
             key = (coords[0], coords[1])
             dist_dict[key] = 1e8
             prev_dict[key] = None
-            q.add(key)
+            node_cache[key] = node.data
 
-        assert (start[0], start[1]) in dist_dict.keys()
-        dist_dict[(start[0], start[1])] = 0
+        start_key = (start[0], start[1])
+        assert start_key in dist_dict
+        dist_dict[start_key] = 0
+        heap = [(0.0, start_key)]
+        visited = set()
 
-        while len(q) > 0:
-            u = None
-            for coords in q:
-                if u is None:
-                    u = coords
-                elif dist_dict[coords] < dist_dict[u]:
-                    u = coords
-
-            q.remove(u)
-
-            if self.nodes_dict.find(u) is None:
-                print(u)
-                for node in self.nodes_dict.__iter__():
-                    print(node.data.coords)
-
-            node = self.nodes_dict.find(u).data
+        while heap:
+            d_u, u = heapq.heappop(heap)
+            if u in visited:
+                continue
+            visited.add(u)
+            node = node_cache[u]
             for neighbor_node_coords in node.neighbor_list:
                 v = (neighbor_node_coords[0], neighbor_node_coords[1])
-                if v in q:
-                    cost = ((neighbor_node_coords[0] - u[0]) ** 2 + (
-                            neighbor_node_coords[1] - u[1]) ** 2) ** (1 / 2)
-                    cost = np.round(cost, 2)
-                    alt = dist_dict[u] + cost
+                if v not in visited and v in dist_dict:
+                    cost = np.round(((neighbor_node_coords[0] - u[0]) ** 2 + (neighbor_node_coords[1] - u[1]) ** 2) ** 0.5, 2)
+                    alt = d_u + cost
                     if alt < dist_dict[v]:
                         dist_dict[v] = alt
                         prev_dict[v] = u
+                        heapq.heappush(heap, (alt, v))
 
         return dist_dict, prev_dict
     

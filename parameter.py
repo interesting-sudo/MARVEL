@@ -1,47 +1,35 @@
 """
-Configuration parameters for MARVEL simulation and training.
-
-This module defines key parameters for:
-- Folder and path configurations
-- Simulation settings
-- Drone and sensor characteristics 
-- Map representation
-- Training hyperparameters
-- Neural network architecture
-- Computational resource settings
-
-Key configurations include:
-- Number of agents
-- Sensor ranges
-- Map resolution
-- Episode and training parameters
-- GPU and logging options
+Configuration parameters for MARVEL Route A simulation and training.
+Supports environment variable overrides for reproducible fine-tuning runs.
 """
+import os
 
-FOLDER_NAME = 'marvel'
-LOAD_FOLDER_NAME = 'marvel'
-model_path = f'model/{FOLDER_NAME}'
-load_path = f'load_model/{LOAD_FOLDER_NAME}'
-train_path = f'train/{FOLDER_NAME}'
-gifs_path = f'gifs/{FOLDER_NAME}'
+FOLDER_NAME = os.environ.get("MARVEL_FOLDER_NAME", "route_a")
+LOAD_FOLDER_NAME = os.environ.get("MARVEL_LOAD_FOLDER_NAME", "MARVEL")
+model_path = f"model/{FOLDER_NAME}"
+load_path = f"load_model/{LOAD_FOLDER_NAME}"
+WARMSTART_PATH = os.environ.get("MARVEL_WARMSTART_PATH", f"{load_path}/checkpoint.pth")
+RESUME_CHECKPOINT = os.environ.get("MARVEL_RESUME_CKPT", "")
+train_path = f"train/{FOLDER_NAME}"
+gifs_path = f"gifs/{FOLDER_NAME}"
 
 # save training data
 SUMMARY_WINDOW = 32
-LOAD_MODEL = True  # Set to true to use trained model in load_model folder
-SAVE_IMG_GAP = 1000
+LOAD_MODEL = True
+SAVE_IMG_GAP = int(os.environ.get("MARVEL_SAVE_IMG_GAP", 100000))
 NUM_EPISODE_BUFFER = 40
 
 # Sim parameters
-N_AGENTS = 4
+N_AGENTS = int(os.environ.get("MARVEL_N_AGENTS", 4))
 USE_CONTINUOUS_SIM = True
 NUM_SIM_STEPS = 6
 VELOCITY = 1
-YAW_RATE = 35 # in degrees
+YAW_RATE = 35  # in degrees
 
 # Heading parameters
 FOV = 120   # in degrees
 V_FOV = 60
-MOUNTING_ANGLE = 15 # downwards
+MOUNTING_ANGLE = 15  # downwards
 NUM_ANGLES_BIN = 36
 NUM_HEADING_CANDIDATES = 3
 DRONE_HEIGHT = 2
@@ -66,27 +54,36 @@ UPDATING_MAP_SIZE = 4 * SENSOR_RANGE + 4 * NODE_RESOLUTION
 
 # training parameters
 MAX_EPISODE_STEP = 128
-REPLAY_SIZE = 10000
-MINIMUM_BUFFER_SIZE = 2000
-BATCH_SIZE = 256
-LR = 1e-5
+REPLAY_SIZE = int(os.environ.get("MARVEL_REPLAY_SIZE", 10000))
+MINIMUM_BUFFER_SIZE = int(os.environ.get("MARVEL_MIN_BUFFER", 2000))
+BATCH_SIZE = int(os.environ.get("MARVEL_BATCH_SIZE", 256))
+LR = float(os.environ.get("MARVEL_LR", 1e-5))
+INTENT_LR = float(os.environ.get("MARVEL_INTENT_LR", 2e-4))
+UPDATES_PER_EPISODE = int(os.environ.get("MARVEL_UPDATES_PER_EP", 4))
 GAMMA = 1
-NUM_META_AGENT = 18
+NUM_META_AGENT = int(os.environ.get("MARVEL_NUM_META_AGENT", 24))
+OVERLAP_PENALTY_WEIGHT = float(os.environ.get("MARVEL_OVERLAP_W", 0.9))
+WARMSTART_LOG_ALPHA = float(os.environ.get("MARVEL_LOG_ALPHA", -4.5))
+MAX_FINETUNE_EPISODES = int(os.environ.get("MARVEL_MAX_EPISODES", 5000))
+SNAPSHOT_INTERVAL = int(os.environ.get("MARVEL_SNAPSHOT_INTERVAL", 500))
+SAVE_INTERVAL = int(os.environ.get("MARVEL_SAVE_INTERVAL", 32))
 
 # network parameters
-NODE_INPUT_DIM = 6
+BASE_NODE_INPUT_DIM = 6
+INTENT_INPUT_DIM = 4
+NODE_INPUT_DIM = BASE_NODE_INPUT_DIM + INTENT_INPUT_DIM
 EMBEDDING_DIM = 128
 
 # Graph parameters
 NUM_NODE_NEIGHBORS = 5
-K_SIZE = NUM_NODE_NEIGHBORS**2   # the number of neighboring nodes
-NODE_PADDING_SIZE = 360  # the number of nodes will be padded to this value
+K_SIZE = NUM_NODE_NEIGHBORS ** 2
+NODE_PADDING_SIZE = 360
 
 # GPU usage
-USE_GPU = False  # do you want to collect training data using GPUs
-USE_GPU_GLOBAL = True  # do you want to train the network using GPUs
+USE_GPU = False
+USE_GPU_GLOBAL = True
 NUM_GPU = 1
 
 USE_WANDB = False
 TRAIN_ALGO = 3
-# 0: SAC, 1:MAAC , 2: Ground Truth 3: MAAC and Ground Truth
+# 0: SAC, 1: MAAC, 2: Ground Truth, 3: MAAC and Ground Truth

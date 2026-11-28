@@ -77,7 +77,7 @@ class Env:
 
     def import_ground_truth(self, map_index):
         map_dir = f'maps_test'
-        map_list = os.listdir(map_dir)
+        map_list = sorted(os.listdir(map_dir))
         name = map_list[map_index]
         ground_truth = (io.imread(map_dir + '/' + name, 1)).astype(int)
 

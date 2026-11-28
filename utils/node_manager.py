@@ -1,3 +1,4 @@
+import heapq
 """
 Manages nodes in a quadtree-based spatial graph for exploration and frontier tracking.
 
@@ -82,6 +83,7 @@ class NodeManager:
         n_nodes = all_node_coords.shape[0]
         adjacent_matrix = np.ones((n_nodes, n_nodes)).astype(int)
         node_coords_to_check = all_node_coords[:, 0] + all_node_coords[:, 1] * 1j
+        coord_to_idx = {complex(c): idx for idx, c in enumerate(node_coords_to_check)}
         for i, coords in enumerate(all_node_coords):
             node = self.nodes_dict.find((coords[0], coords[1])).data
             utility.append(node.utility)
@@ -90,10 +92,9 @@ class NodeManager:
             highest_utility_angle.append(node.highest_utility_angle)
 
             for neighbor in node.neighbor_list:
-                index = np.argwhere(node_coords_to_check == neighbor[0] + neighbor[1] * 1j)
-                if index or index == [[0]]:
-                    index = index[0][0]
-                    adjacent_matrix[i, index] = 0
+                idx = coord_to_idx.get(neighbor[0] + neighbor[1] * 1j)
+                if idx is not None:
+                    adjacent_matrix[i, idx] = 0
 
         utility = np.array(utility)
         frontiers_distribution = np.array(frontiers_distribution)
@@ -133,46 +134,38 @@ class NodeManager:
         return all_node_coords, utility, guidepost, occupancy, adjacent_matrix, current_index, neighbor_indices, highest_utility_angle, frontiers_distribution, heading_visited, path_coords
 
     def Dijkstra(self, start):
-        q = set()
         dist_dict = {}
         prev_dict = {}
+        node_cache = {}
 
         for node in self.nodes_dict.__iter__():
             coords = node.data.coords
             key = (coords[0], coords[1])
             dist_dict[key] = 1e8
             prev_dict[key] = None
-            q.add(key)
+            node_cache[key] = node.data
 
-        assert (start[0], start[1]) in dist_dict.keys()
-        dist_dict[(start[0], start[1])] = 0
+        start_key = (start[0], start[1])
+        assert start_key in dist_dict
+        dist_dict[start_key] = 0
+        heap = [(0.0, start_key)]
+        visited = set()
 
-        while len(q) > 0:
-            u = None
-            for coords in q:
-                if u is None:
-                    u = coords
-                elif dist_dict[coords] < dist_dict[u]:
-                    u = coords
-
-            q.remove(u)
-
-            if self.nodes_dict.find(u) is None:
-                print(u)
-                for node in self.nodes_dict.__iter__():
-                    print(node.data.coords)
-
-            node = self.nodes_dict.find(u).data
+        while heap:
+            d_u, u = heapq.heappop(heap)
+            if u in visited:
+                continue
+            visited.add(u)
+            node = node_cache[u]
             for neighbor_node_coords in node.neighbor_list:
                 v = (neighbor_node_coords[0], neighbor_node_coords[1])
-                if v in q:
-                    cost = ((neighbor_node_coords[0] - u[0]) ** 2 + (
-                            neighbor_node_coords[1] - u[1]) ** 2) ** (1 / 2)
-                    cost = np.round(cost, 2)
-                    alt = dist_dict[u] + cost
+                if v not in visited and v in dist_dict:
+                    cost = np.round(((neighbor_node_coords[0] - u[0]) ** 2 + (neighbor_node_coords[1] - u[1]) ** 2) ** 0.5, 2)
+                    alt = d_u + cost
                     if alt < dist_dict[v]:
                         dist_dict[v] = alt
                         prev_dict[v] = u
+                        heapq.heappush(heap, (alt, v))
 
         return dist_dict, prev_dict
 

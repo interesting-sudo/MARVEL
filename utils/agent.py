@@ -179,7 +179,7 @@ class Agent:
         self.node_coords, self.utility, self.guidepost, self.occupancy, self.adjacent_matrix, self.current_index, self.neighbor_indices, self.highest_utility_angles, self.frontier_distribution, self.heading_visited, self.path_coords = \
             self.node_manager.get_all_node_graph(self.location, robot_locations)
 
-    def get_observation(self, pad=True):
+    def get_observation(self, pad=True, teammate_intents=None, claimed_targets=None):
         node_coords = self.node_coords
         node_utility = self.utility.reshape(-1, 1)
         node_guidepost = self.guidepost.reshape(-1, 1)
@@ -200,6 +200,25 @@ class Agent:
         node_highest_utility_angles = node_highest_utility_angles / 360
         node_frontier_distribution = node_frontier_distribution / ((2 * self.sensor_range * 3.14 // FRONTIER_CELL_SIZE) / self.num_angles_bin)
         node_inputs = np.concatenate((all_node_coords, node_utility, node_guidepost, node_occupancy, node_highest_utility_angles), axis=1)
+        if NODE_INPUT_DIM > BASE_NODE_INPUT_DIM:
+            if teammate_intents:
+                obs_frontiers_list = [
+                    self.node_manager.nodes_dict.find((c[0], c[1])).data.observable_frontiers
+                    if self.utility[idx] > 0 else None
+                    for idx, c in enumerate(node_coords)
+                ]
+            else:
+                obs_frontiers_list = None
+            intent_features = compute_teammate_intent_features(
+                node_coords,
+                node_utility,
+                obs_frontiers_list,
+                self.map_info,
+                teammate_intents,
+                self.sensor_range,
+                self.fov,
+            )
+            node_inputs = np.concatenate((node_inputs, intent_features), axis=1)
         node_inputs = torch.FloatTensor(node_inputs).unsqueeze(0).to(self.device)
         all_node_frontier_distribution = torch.Tensor(node_frontier_distribution).unsqueeze(0).to(self.device)
         node_heading_visited = torch.Tensor(node_heading_visited).unsqueeze(0).to(self.device)
@@ -237,6 +256,25 @@ class Agent:
 
         edge_padding_mask = torch.zeros((1, 1, k_size), dtype=torch.int16).to(self.device)
         edge_padding_mask[0, 0, current_in_edge] = 1
+        if claimed_targets:
+            claimed_complex = {c[0] + c[1] * 1j for c in claimed_targets}
+            for j in range(k_size):
+                if j == current_in_edge:
+                    continue
+                n_idx = int(current_edge[0, j, 0].item())
+                n_coord = node_coords[n_idx]
+                if (n_coord[0] + n_coord[1] * 1j) in claimed_complex:
+                    edge_padding_mask[0, 0, j] = 1
+            if (edge_padding_mask[0, 0, :k_size] == 0).sum().item() == 0:
+                cur_coord = node_coords[self.current_index]
+                if (cur_coord[0] + cur_coord[1] * 1j) not in claimed_complex:
+                    edge_padding_mask[0, 0, current_in_edge] = 0
+                elif k_size > 1:
+                    for j in range(k_size):
+                        if j != current_in_edge:
+                            edge_padding_mask[0, 0, j] = 0
+                else:
+                    edge_padding_mask[0, 0, current_in_edge] = 0
 
         if pad:
             padding = torch.nn.ConstantPad1d((0, K_SIZE - k_size), 1)

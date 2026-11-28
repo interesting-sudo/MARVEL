@@ -29,6 +29,7 @@ from utils.agent import Agent
 from utils.utils import *
 from utils.node_manager import NodeManager
 from utils.ground_truth_node_manager import GroundTruthNodeManager
+from skimage.morphology import label
 from utils.model import PolicyNet
 from utils.motion_model import compute_allowable_heading  
 
@@ -49,7 +50,7 @@ class MultiAgentWorker:
         self.n_agents = N_AGENTS
         self.node_manager = NodeManager(self.fov, self.sensor_range, plot=self.save_image)
         self.ground_truth_node_manager = GroundTruthNodeManager(self.node_manager, self.env.ground_truth_info, self.sensor_range,
-                                                                device=self.device, plot=self.save_image)
+                                                                fov=self.fov, device=self.device, plot=self.save_image)
 
         self.robot_list = [Agent(i, policy_net, self.fov, self.env.angles[i], self.sensor_range, self.node_manager, self.ground_truth_node_manager, self.device, self.save_image) for i in
                            range(self.n_agents)]
@@ -63,54 +64,58 @@ class MultiAgentWorker:
         done = False
         for robot in self.robot_list:
             robot.update_graph(self.env.belief_info, self.env.robot_locations[robot.id].copy())
-        for robot in self.robot_list:    
+        for robot in self.robot_list:
             robot.update_planning_state(self.env.robot_locations)
 
-        for i in range(MAX_EPISODE_STEP):
+        ep_overlap_history = []
+        collision_count = 0
 
-            selected_locations = []
-            dist_list = []
-            next_node_index_list = []
-            next_heading_index_list = []
-            for robot in self.robot_list:
-                observation = robot.get_observation()
-                ground_truth_observation = robot.ground_truth_node_manager.get_ground_truth_observation(robot.location, self.env.robot_locations)
+        for i in range(MAX_EPISODE_STEP):
+            curr_node_indices = np.array([robot.current_index for robot in self.robot_list])
+            decision_order = [(i + k) % self.n_agents for k in range(self.n_agents)]
+
+            selected_locations = [None] * self.n_agents
+            next_node_index_list = [None] * self.n_agents
+            next_heading_index_list = [None] * self.n_agents
+            teammate_intents = []
+            claimed_targets = []
+
+            for turn_idx, r_id in enumerate(decision_order):
+                robot = self.robot_list[r_id]
+                observation = robot.get_observation(
+                    pad=True, teammate_intents=teammate_intents, claimed_targets=claimed_targets
+                )
+                ground_truth_observation = robot.ground_truth_node_manager.get_ground_truth_observation(
+                    robot.location,
+                    self.env.robot_locations,
+                    teammate_intents=teammate_intents,
+                    belief_map_info=self.env.belief_info,
+                )
 
                 robot.save_observation(observation)
                 robot.save_ground_truth_observation(ground_truth_observation)
 
                 next_location, next_node_index, action_index, next_heading_index = robot.select_next_waypoint(observation)
-
                 robot.save_action(action_index)
 
-                selected_locations.append(next_location)
-                dist_list.append(np.linalg.norm(next_location - robot.location))
-                next_node_index_list.append(next_node_index)
-                next_heading_index_list.append(next_heading_index)
+                claimed_complex = {c[0] + c[1] * 1j for c in claimed_targets}
+                if (next_location[0] + next_location[1] * 1j) in claimed_complex:
+                    collision_count += 1
+
+                desired_heading = next_heading_index * (360 / NUM_ANGLES_BIN)
+                intended_heading = compute_allowable_heading(
+                    robot.location, next_location, robot.heading, desired_heading, robot.velocity, robot.yaw_rate
+                )
+
+                selected_locations[r_id] = next_location
+                next_node_index_list[r_id] = next_node_index
+                next_heading_index_list[r_id] = next_heading_index
+                teammate_intents.append((next_location, intended_heading))
+                claimed_targets.append(next_location)
 
             selected_locations = np.array(selected_locations).reshape(-1, 2)
-            arriving_sequence = np.argsort(np.array(dist_list))
-            selected_locations_in_arriving_sequence = np.array(selected_locations)[arriving_sequence]
 
-            # Solve collision
-            for j, selected_location in enumerate(selected_locations_in_arriving_sequence):
-                solved_locations = selected_locations_in_arriving_sequence[:j]
-                while selected_location[0] + selected_location[1] * 1j in solved_locations[:, 0] + solved_locations[:, 1] * 1j:
-                    id = arriving_sequence[j]
-                    nearby_nodes = self.robot_list[id].node_manager.nodes_dict.nearest_neighbors(
-                        selected_location.tolist(), 25)
-                    for node in nearby_nodes:
-                        coords = node.data.coords
-                        if coords[0] + coords[1] * 1j in solved_locations[:, 0] + solved_locations[:, 1] * 1j:
-                            continue
-                        selected_location = coords
-                        break
-
-                    selected_locations_in_arriving_sequence[j] = selected_location
-                    selected_locations[id] = selected_location
-
-
-            # Compute simulation data
+            # Compute simulation data (executed actions match Replay Buffer actions 1-to-1)
             robot_locations_sim = []
             robot_headings_sim = []
             all_robots_heading_list = []
@@ -118,13 +123,10 @@ class MultiAgentWorker:
                 robot_current_cell = get_cell_position_from_coords(robot.location, self.env.belief_info)
                 robot_cell = get_cell_position_from_coords(next_location, self.env.belief_info)
 
-                next_heading = next_heading_index*(360/NUM_ANGLES_BIN)
+                next_heading = next_heading_index * (360 / NUM_ANGLES_BIN)
                 final_heading = compute_allowable_heading(robot.location, next_location, robot.heading, next_heading, robot.velocity, robot.yaw_rate)
 
-                # Generate intermediate points
-                intermediate_cells = np.linspace(robot_current_cell, robot_cell, self.sim_steps+1)[1:] 
-
-                # Round to nearest integer to get valid cell coordinates
+                intermediate_cells = np.linspace(robot_current_cell, robot_cell, self.sim_steps + 1)[1:]
                 intermediate_cells = np.round(intermediate_cells).astype(int)
                 intermediate_headings = self.smooth_heading_change(robot.heading, final_heading, steps=self.sim_steps)
 
@@ -141,10 +143,47 @@ class MultiAgentWorker:
                     self.env.update_robot_belief(robot_locations_sim[q][l], robot_headings_sim[q][l])
                     robot_location_sim_step.append(robot_locations_sim[q][l])
                     robot_heading_sim_step.append(robot_headings_sim[q][l])
-                
+
                 if self.save_image:
                     num_frame = i * self.sim_steps + l
                     self.plot_local_env_sim(num_frame, robot_location_sim_step, robot_heading_sim_step)
+
+            # Lightweight de-overlap penalty computed on post-step sensing masks
+            labeled_free = label((self.env.belief_info.map == FREE).astype(float), connectivity=2)
+            sensing_masks = [
+                create_sensing_mask_fast(
+                    selected_locations[r_id],
+                    all_robots_heading_list[r_id],
+                    self.env.belief_info,
+                    self.sensor_range,
+                    self.fov,
+                    labeled_free=labeled_free,
+                )
+                for r_id in range(self.n_agents)
+            ]
+            total_mask = np.sum(sensing_masks, axis=0)
+            total_sensing_area = max(int(np.sum(total_mask > 0)), 1)
+            total_overlap_area = int(np.sum(total_mask > 1))
+            ep_overlap_history.append(total_overlap_area / float(total_sensing_area))
+
+            overlap_penalties = np.zeros(self.n_agents, dtype=np.float32)
+            if OVERLAP_PENALTY_WEIGHT > 0 and self.n_agents > 1:
+                for turn_idx, r_id in enumerate(decision_order):
+                    m_i = sensing_masks[r_id]
+                    area_i = max(int(m_i.sum()), 1)
+                    other_all = np.zeros_like(m_i, dtype=bool)
+                    for j in range(self.n_agents):
+                        if j != r_id:
+                            other_all |= sensing_masks[j]
+                    overlap_all = float(np.logical_and(m_i, other_all).sum()) / area_i
+                    if turn_idx > 0:
+                        other_prev = np.zeros_like(m_i, dtype=bool)
+                        for prev_id in decision_order[:turn_idx]:
+                            other_prev |= sensing_masks[prev_id]
+                        overlap_prev = float(np.logical_and(m_i, other_prev).sum()) / area_i
+                    else:
+                        overlap_prev = 0.0
+                    overlap_penalties[r_id] = OVERLAP_PENALTY_WEIGHT * (0.5 * overlap_prev + 0.5 * overlap_all)
 
             reward_list = []
             for robot, next_location, next_node_index in zip(self.robot_list, selected_locations, next_node_index_list):
@@ -154,30 +193,19 @@ class MultiAgentWorker:
                 observable_frontiers = node.observable_frontiers
                 observable_frontiers = np.array(list(observable_frontiers))
                 if observable_frontiers.shape[0] > 0:
- 
                     coords = np.array(node.coords)
-
                     delta = observable_frontiers - coords
                     angles = np.degrees(np.arctan2(delta[:, 1], delta[:, 0]) % (2 * np.pi))
-
                     angle_diff = (angles - robot.heading + 180) % 360 - 180
                     current_observable_frontiers = observable_frontiers[np.abs(angle_diff) <= robot.fov / 2]
- 
-                    utility_reward = len(current_observable_frontiers) / ((2 * self.sensor_range * 3.14 // FRONTIER_CELL_SIZE) / (360/robot.fov))    
-
+                    utility_reward = len(current_observable_frontiers) / ((2 * self.sensor_range * 3.14 // FRONTIER_CELL_SIZE) / (360 / robot.fov))
                 else:
                     utility_reward = 0
 
-                preferred_angle = node.highest_utility_angle
-                if preferred_angle == -360:
-                    angle_reward = 0
-                else:
-                    angle_reward = np.cos(np.radians(robot.heading - preferred_angle))
-
-                trajectory_angle = np.degrees(np.arctan2(next_location[1] - robot.location[1], 
+                trajectory_angle = np.degrees(np.arctan2(next_location[1] - robot.location[1],
                                                next_location[0] - robot.location[0]) % (2 * np.pi))
-                trajectory_reward = np.cos(np.radians(robot.heading - trajectory_angle)) 
-                reward_list.append(utility_reward + trajectory_reward)  
+                trajectory_reward = np.cos(np.radians(robot.heading - trajectory_angle))
+                reward_list.append(utility_reward + trajectory_reward - float(overlap_penalties[robot.id]))
 
                 robot.update_graph(self.env.belief_info, self.env.robot_locations[robot.id].copy())
 
@@ -188,7 +216,6 @@ class MultiAgentWorker:
             if done:
                 team_reward += 10
 
-            curr_node_indices = np.array([robot.current_index for robot in self.robot_list])
             for robot, reward in zip(self.robot_list, reward_list):
                 robot.save_reward(reward + team_reward)
                 robot.save_all_indices(curr_node_indices)
@@ -202,15 +229,19 @@ class MultiAgentWorker:
         self.perf_metrics['travel_dist'] = max([robot.travel_dist for robot in self.robot_list])
         self.perf_metrics['explored_rate'] = self.env.explored_rate
         self.perf_metrics['success_rate'] = done
+        self.perf_metrics['overlap_rate'] = float(np.mean(ep_overlap_history)) if ep_overlap_history else 0.0
+        self.perf_metrics['collision_count'] = int(collision_count)
 
         # save episode buffer
         for robot in self.robot_list:
             observation = robot.get_observation()
-            ground_truth_observation = robot.ground_truth_node_manager.get_ground_truth_observation(robot.location, self.env.robot_locations)
+            ground_truth_observation = robot.ground_truth_node_manager.get_ground_truth_observation(
+                robot.location, self.env.robot_locations, belief_map_info=self.env.belief_info
+            )
             robot.save_next_observations(observation, next_node_index_list)
             robot.save_next_ground_truth_observations(ground_truth_observation)
-            for i in range(len(self.episode_buffer)):
-                self.episode_buffer[i] += robot.episode_buffer[i]
+            for idx in range(len(self.episode_buffer)):
+                self.episode_buffer[idx] += robot.episode_buffer[idx]
 
         # save gif
         if self.save_image:

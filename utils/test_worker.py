@@ -32,7 +32,7 @@ class TestWorker:
         self.env = Env(global_step, self.fov, self.n_agents, self.sensor_range, plot=self.save_image)
         self.node_manager = NodeManager(self.fov, self.sensor_range, utility_range, plot=self.save_image)
         self.ground_truth_node_manager = GroundTruthNodeManager(self.node_manager, self.env.ground_truth_info, self.sensor_range,
-                                                                device=self.device, plot=self.save_image)
+                                                                fov=self.fov, device=self.device, plot=self.save_image)
         self.robot_list = [Agent(i, policy_net, self.fov, self.env.angles[i], self.sensor_range, self.node_manager, None, self.device, self.save_image) for i in
                            range(self.n_agents)]
 
@@ -60,41 +60,37 @@ class TestWorker:
 
 
         for i in range(MAX_EPISODE_STEP):
-            # print(' Current timestep: {}/{}'.format(i, MAX_EPISODE_STEP))
-            selected_locations = []
-            dist_list = []
-            next_node_index_list = []
-            next_heading_index_list = []
-            for robot in self.robot_list:
-                observation = robot.get_observation(pad=False)
-              
-                next_location, next_node_index, _, next_heading_index = robot.select_next_waypoint(observation, greedy=self.greedy)
+            decision_order = [(i + k) % self.n_agents for k in range(self.n_agents)]
+            selected_locations = [None] * self.n_agents
+            dist_list = [0.0] * self.n_agents
+            next_node_index_list = [None] * self.n_agents
+            next_heading_index_list = [None] * self.n_agents
+            teammate_intents = []
+            claimed_targets = []
 
-                selected_locations.append(next_location)
-                dist_list.append(np.linalg.norm(next_location - robot.location))
-                next_node_index_list.append(next_node_index)
-                next_heading_index_list.append(next_heading_index)
+            for r_id in decision_order:
+                robot = self.robot_list[r_id]
+                observation = robot.get_observation(
+                    pad=False, teammate_intents=teammate_intents, claimed_targets=claimed_targets
+                )
+
+                next_location, next_node_index, _, next_heading_index = robot.select_next_waypoint(
+                    observation, greedy=self.greedy
+                )
+
+                desired_heading = next_heading_index * (360 / NUM_ANGLES_BIN)
+                intended_heading = compute_allowable_heading(
+                    robot.location, next_location, robot.heading, desired_heading, robot.velocity, robot.yaw_rate
+                )
+
+                selected_locations[r_id] = next_location
+                dist_list[r_id] = np.linalg.norm(next_location - robot.location)
+                next_node_index_list[r_id] = next_node_index
+                next_heading_index_list[r_id] = next_heading_index
+                teammate_intents.append((next_location, intended_heading))
+                claimed_targets.append(next_location)
 
             selected_locations = np.array(selected_locations).reshape(-1, 2)
-            arriving_sequence = np.argsort(np.array(dist_list))
-            selected_locations_in_arriving_sequence = np.array(selected_locations)[arriving_sequence]
-
-  
-            for j, selected_location in enumerate(selected_locations_in_arriving_sequence):
-                solved_locations = selected_locations_in_arriving_sequence[:j]
-                while selected_location[0] + selected_location[1] * 1j in solved_locations[:, 0] + solved_locations[:, 1] * 1j:
-                    id = arriving_sequence[j]
-                    nearby_nodes = self.robot_list[id].node_manager.nodes_dict.nearest_neighbors(
-                        selected_location.tolist(), 25)
-                    for node in nearby_nodes:
-                        coords = node.data.coords
-                        if coords[0] + coords[1] * 1j in solved_locations[:, 0] + solved_locations[:, 1] * 1j:
-                            continue
-                        selected_location = coords
-                        break
-
-                    selected_locations_in_arriving_sequence[j] = selected_location
-                    selected_locations[id] = selected_location
 
             for p, location in enumerate(selected_locations):
                 setpoints[p].append(location*self.scaling)
